@@ -1,0 +1,25 @@
+name: BlueStream42
+
+services:
+  nginx:
+    image: nginx
+    ports:
+      - 80:80
+  ingester:
+    build:
+      context: .
+      target: ingester
+    develop:
+      watch:
+        - action: rebuild
+          path: .
+  analyzer:
+    build:
+      context: .
+      target: analyzer
+    develop:
+      watch:
+        - action: rebuild
+          path: .
+  kafka:
+    image: apache/kafka-native:4.3.1
