@@ -1,5 +1,5 @@
 # create a builder image to build the project
-FROM python:3.14 AS builder
+FROM python:3.14 AS builder-base
 
 # set POETRY_HOME
 ENV POETRY_HOME=/opt/poetry
@@ -13,15 +13,24 @@ RUN python3 -m venv $POETRY_HOME && $POETRY_HOME/bin/pip install poetry==2.5.0
 # copy files poetry needs to install deps
 COPY pyproject.toml poetry.lock ./
 
-# createa venv for the app
+# create a venv for the app
 ENV VIRTUAL_ENV=/venv
 RUN python3 -m venv $VIRTUAL_ENV
 ENV PATH="$VIRTUAL_ENV/bin:$PATH"
 
-# install dependencies with poetry
+FROM builder-base AS builder
+# install only main dependencies
 RUN $POETRY_HOME/bin/poetry install --only main --no-root --no-directory
 COPY . .
 RUN $POETRY_HOME/bin/poetry install --only main
+
+# create a docker image for running tests
+FROM builder-base AS test
+# install all dependencies
+RUN $POETRY_HOME/bin/poetry install --no-root --no-directory
+COPY . .
+RUN $POETRY_HOME/bin/poetry install
+CMD ["/venv/bin/pytest", "-v"]
 
 # copy the built venv into a clean image
 # used as the base for the ingester and analyzer images
@@ -32,7 +41,7 @@ COPY . .
 
 # only difference between these 2 is the module that is executed
 FROM common AS ingester
-CMD ["/venv/bin/python3", "-m", "ingester"]
+CMD ["/venv/bin/python3", "-m", "bluestream42.ingester"]
 
 FROM common AS analyzer
-CMD ["/venv/bin/python3", "-m", "analyzer"]
+CMD ["/venv/bin/python3", "-m", "bluestream42.analyzer"]
