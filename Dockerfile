@@ -41,7 +41,7 @@ COPY . .
 
 # only difference between these 2 is the module that is executed
 FROM common AS ingester
-CMD ["/venv/bin/python3", "-m", "bluestream42.ingester"]
+CMD ["/venv/bin/bluestream42", "ingester"]
 
 FROM common AS analyzer
-CMD ["/venv/bin/python3", "-m", "bluestream42.analyzer"]
+CMD ["/venv/bin/bluestream42", "analyzer"]
