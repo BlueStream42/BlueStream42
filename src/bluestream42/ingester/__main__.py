@@ -1,8 +1,11 @@
 import argparse
+import logging
 import os
 from dataclasses import dataclass
 
 from bluestream42.ingester import LogEvent, LogProducer
+
+logging = logging.getLogger(__name__)
 
 
 @dataclass
@@ -22,6 +25,7 @@ class CliOptions:
 
 
 def main():
+    logging.info("Starting")
     opts = CliOptions.parse()
 
     log_producer = LogProducer(opts.bootstrap_servers)
@@ -31,6 +35,7 @@ def main():
     log_producer.send(log_event)
     log_producer.flush()
     log_producer.close()
+    logging.info("Stopped")
 
 
 if __name__ == "__main__":
