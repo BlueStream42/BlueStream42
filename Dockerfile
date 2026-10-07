@@ -41,6 +41,7 @@ COPY . .
 
 # only difference between these 2 is the module that is executed
 FROM common AS ingester
+EXPOSE 514/udp
 CMD ["/venv/bin/bluestream42", "ingester"]
 
 FROM common AS analyzer
