@@ -26,6 +26,8 @@ services:
       watch:
         - action: rebuild
           path: .
+    environment:
+      BOOTSTRAP_SERVER: kafka:9093
     depends_on:
       - kafka
   # adapted from https://docs.docker.com/guides/kafka/#connecting-to-kafka-from-both-containers-and-native-apps
