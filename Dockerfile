@@ -45,4 +45,8 @@ EXPOSE 514/udp
 CMD ["/venv/bin/bluestream42", "ingester"]
 
 FROM common AS analyzer
+# Spark requires a JVM. Keep Java out of the Ingester image.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openjdk-21-jre-headless \
+    && rm -rf /var/lib/apt/lists/*
 CMD ["/venv/bin/bluestream42", "analyzer"]
