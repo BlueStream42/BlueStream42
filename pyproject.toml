@@ -9,10 +9,14 @@ dependencies = [
   "kafka-python (>=3.0.11,<4.0.0)",
   "dataclasses-json (>=0.6.7,<0.7.0)",
   "pyspark (==4.1.1)",
+  "click (>=8.5.0,<9.0.0)",
 ]
 
 [tool.poetry]
 packages = [{ include = "bluestream42", from = "src" }]
+
+[project.scripts]
+bluestream42 = "bluestream42.cli:cli"
 
 [tool.black]
 target-version = ["py314"]
@@ -30,4 +34,5 @@ dev = [
   "ruff (>=0.16.10,<0.17.0)",
   "testcontainers (>=4.15.0,<5.0.0)",
   "pytest (>=9.1.1,<10.0.0)",
+  "pytest-asyncio (>=1.4.0,<2.0.0)",
 ]

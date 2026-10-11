@@ -41,11 +41,12 @@ COPY . .
 
 # only difference between these 2 is the module that is executed
 FROM common AS ingester
-CMD ["/venv/bin/python3", "-m", "bluestream42.ingester"]
+EXPOSE 514/udp
+CMD ["/venv/bin/bluestream42", "ingester"]
 
 FROM common AS analyzer
 # Spark requires a JVM. Keep Java out of the Ingester image.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends openjdk-21-jre-headless \
     && rm -rf /var/lib/apt/lists/*
-CMD ["/venv/bin/python3", "-m", "bluestream42.analyzer"]
+CMD ["/venv/bin/bluestream42", "analyzer"]
