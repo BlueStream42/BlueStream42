@@ -156,38 +156,108 @@ Row count: 3
 
 This checks basic Spark execution. It does not test Kafka consumption.
 
-## Ingester-to-analyzer connection
+## Run and verify the Spark consumer
 
-The ingester publishes JSON records to the Kafka topic:
+The analyzer uses Spark Structured Streaming to read `log_topic` from
+Kafka and print message values as raw text. JSON parsing and analytics
+are not implemented yet.
 
-```text
-log_topic
+### Start Kafka and the analyzer
+
+With Docker Desktop running, run these commands from the project folder:
+
+```powershell
+docker compose build analyzer
+docker compose up -d kafka analyzer
+docker compose logs -f analyzer
 ```
 
-The current sample record contains a timestamp:
-
-```json
-{"time": "2026-10-03T10:33:18+00:00"}
-```
-
-Containers connect to Kafka at `kafka:9093`. Applications running directly on the host computer connect at `localhost:9092`.
-
-Spark requires this additional Kafka connector:
+The analyzer configures this Kafka connector automatically:
 
 ```text
 org.apache.spark:spark-sql-kafka-0-10_2.13:4.1.1
 ```
 
-The connector must be configured when Spark starts. Installing PySpark alone does not include it.
+The first startup downloads the connector and its dependencies, so it
+requires internet access. Recreated containers may need to download them again.
 
-The continuous Spark consumer is not implemented yet. The next step is to configure the connector, read `log_topic`, and print the records before adding JSON parsing and analysis.
+Docker Compose supplies `BOOTSTRAP_SERVER=kafka:9093`.
+Applications running directly on the host computer use `localhost:9092`.
+
+Press Ctrl+C to stop following the logs. The containers remain running.
+
+### Publish a test record
+
+In PowerShell, run the following block while Kafka and the analyzer are
+running. It uses the existing LogEvent and LogProducer classes to publish
+one synthetic record. It does not require NGINX or the ingester service
+to be running.
+
+```powershell
+@'
+from datetime import datetime, timezone
+from bluestream42.ingester import LogEvent, LogProducer
+
+event = LogEvent(
+    time=datetime.now(timezone.utc),
+    remote_addr="127.0.0.1",
+    remote_user="-",
+    request="GET /spark-consumer-check HTTP/1.1",
+    status=200,
+    body_bytes_sent=123,
+    http_user_agent="SP-113-test",
+    http_x_forwarded_for="-",
+)
+
+with LogProducer("kafka:9093") as producer:
+    result = producer.send(event).get(timeout=15)
+    print(f"Published to {result.topic}, offset {result.offset}")
+'@ | docker compose exec -T analyzer /venv/bin/python3 -
+```
+
+The script prints the topic and offset after Kafka acknowledges the record.
+
+### Confirm the result
+
+```powershell
+docker compose logs --since 2m analyzer
+```
+
+Allow a few seconds for processing. Look for a batch containing a
+`message` column with `/spark-consumer-check` in the JSON text.
+The timestamp, offset, and batch number will vary.
+
+This verifies:
+
+LogProducer → Kafka → Spark → console
+
+It does not verify the full NGINX-to-Spark pipeline.
+
+The consumer starts from the earliest records Kafka still retains when
+starting a new query. This prototype uses a temporary checkpoint;
+restarting it may print previously processed records again.
+
+### Stop the analyzer
+
+```powershell
+docker compose stop analyzer
+```
+
+This leaves Kafka running. To stop and remove the project's containers
+and network, run:
+
+```powershell
+docker compose down
+```
 
 ## Current verification
 
-- The Kafka producer integration test passed.
-- A sample ingester record was read back from Kafka.
-- The analyzer receives its Kafka address from Docker Compose.
-- The analyzer image builds successfully.
-- Spark 4.1.1 starts and correctly processes a three-row sample.
+- The ingester and analyzer images built successfully.
+- All three existing automated tests passed after the runtime merge.
+- Spark 4.1.1 passed a basic processing check.
+- The Spark consumer printed a retained Kafka record.
+- A fresh record published through LogProducer appeared in a new
+  streaming batch.
+- Pyright and Ruff passed for the consumer implementation.
 
 These checks do not yet verify a complete NGINX-to-Spark pipeline.
