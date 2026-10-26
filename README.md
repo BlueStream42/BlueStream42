@@ -164,10 +164,19 @@ The ingester publishes JSON records to the Kafka topic:
 log_topic
 ```
 
-The current sample record contains a timestamp:
+The ingester publishes JSON records containing eight fields. For example:
 
 ```json
-{"time": "2026-10-03T10:33:18+00:00"}
+{
+  "time": "2026-10-26T04:29:50.179756+00:00",
+  "remote_addr": "127.0.0.1",
+  "remote_user": "-",
+  "request": "GET /issue-7-producer-check HTTP/1.1",
+  "status": 200,
+  "body_bytes_sent": 123,
+  "http_user_agent": "BlueStream42-Test",
+  "http_x_forwarded_for": ""
+}
 ```
 
 Containers connect to Kafka at `kafka:9093`. Applications running directly on the host computer connect at `localhost:9092`.
@@ -180,13 +189,58 @@ org.apache.spark:spark-sql-kafka-0-10_2.13:4.1.1
 
 The connector must be configured when Spark starts. Installing PySpark alone does not include it.
 
-The continuous Spark consumer reads `log_topic`, parses JSON and prints records
-with validation results. Rebuild the analyzer after changing its source.
+The continuous Spark consumer reads `log_topic`, parses JSON and prints records with validation results. Rebuild the analyzer after changing its source.
 
-### JSON validation (issue #14)
+### Verify Kafka-to-Spark communication
 
-The contract follows `LogEvent` and `nginx.conf`. All eight fields must be present
-and non-null. Original field names and the raw `message` are retained:
+This test confirms that the existing Python producer sends a JSON record to Kafka and that the Spark analyzer receives and processes it.
+
+Start the project using the instructions above. Once the services are running, execute the following command in PowerShell from the project root:
+
+```powershell
+@'
+from datetime import datetime, timezone
+from bluestream42.ingester import LogEvent, LogProducer
+
+event = LogEvent(
+    time=datetime.now(timezone.utc),
+    remote_addr="127.0.0.1",
+    remote_user="-",
+    request="GET /issue-7-producer-check HTTP/1.1",
+    status=200,
+    body_bytes_sent=123,
+    http_user_agent="BlueStream42-Test",
+    http_x_forwarded_for=""
+)
+
+with LogProducer("kafka:9093") as producer:
+    producer.send(event).get(timeout=10)
+    producer.flush()
+
+print("Sent:", event.to_json())
+'@ | docker compose run --rm -T --no-deps ingester /venv/bin/python -
+```
+
+The `Sent:` output contains the JSON record published to Kafka.
+
+Check the analyzer output:
+
+```powershell
+docker compose logs --since=10m analyzer | Select-String "issue-7-producer-check"
+```
+
+Compare the raw JSON record in the analyzer output with the record printed by the producer. All field values should match.
+
+Successful validation also produces:
+
+- `is_valid = true`
+- `validation_errors = []`
+
+This confirms that the producer, Kafka broker, and Spark analyzer are communicating correctly.
+
+## JSON validation
+
+The contract follows `LogEvent` and `nginx.conf`. All eight fields must be present and non-null. Original field names and the raw `message` are retained:
 
 | Field | Type and rule |
 | --- | --- |
@@ -199,15 +253,10 @@ and non-null. Original field names and the raw `message` are retained:
 | `http_user_agent` | String; empty or `-` is allowed |
 | `http_x_forwarded_for` | String; empty or `-` is allowed |
 
-`event_time` is a parsed Spark timestamp displayed in UTC. Invalid dates and
-timestamps without a timezone are rejected. There is currently no response-time
-field or duration unit in this contract. Unknown extra fields are ignored.
+`event_time` is a parsed Spark timestamp displayed in UTC. Invalid dates and timestamps without a timezone are rejected. There is currently no response-time field or duration unit in this contract. Unknown extra fields are ignored.
 
-Handling rule: retain every record in the console output, including invalid
-records. `is_valid` is true only when `validation_errors` is empty. Malformed JSON
-or parser type failures are captured in `_corrupt_record`; missing/null fields,
-bad timestamps and invalid numeric ranges get explicit error reasons. Bad input
-does not stop parsing. This console output is diagnostic, not a durable quarantine.
+Handling rule: retain every record in the console output, including invalid records. `is_valid` is true only when `validation_errors` is empty. Malformed JSON or parser type failures are captured in `_corrupt_record`; missing/null fields, bad timestamps and invalid numeric ranges get explicit error reasons. Bad input does not stop parsing. This console output is diagnostic, not a durable quarantine.
+
 Future metrics must filter on `is_valid = true`; they must not count rejected rows.
 
 Run isolated validation tests (requires Java and PySpark, but no Kafka):
@@ -216,9 +265,7 @@ Run isolated validation tests (requires Java and PySpark, but no Kafka):
 poetry run python -m unittest tests.test_analyzer_validation -v
 ```
 
-The existing `test` Docker target does not include Java. To test using the analyzer
-image's Java runtime and current local source without rebuilding or modifying the
-running pipeline:
+The existing `test` Docker target does not include Java. To test using the analyzer image's Java runtime and current local source without rebuilding or modifying the running pipeline:
 
 ```powershell
 docker compose run --rm -T --no-deps -v "${PWD}/src:/app/src:ro" -v "${PWD}/tests:/app/tests:ro" analyzer /venv/bin/python -m unittest tests.test_analyzer_validation -v
@@ -231,5 +278,7 @@ docker compose run --rm -T --no-deps -v "${PWD}/src:/app/src:ro" -v "${PWD}/test
 - The analyzer receives its Kafka address from Docker Compose.
 - The analyzer image builds successfully.
 - Spark 4.1.1 starts and correctly processes a three-row sample.
-
-These checks do not yet verify a complete NGINX-to-Spark pipeline.
+- The existing Python `LogProducer` successfully publishes a JSON record to Kafka.
+- The Spark analyzer receives and prints the matching JSON record.
+- The analyzer validates the test record successfully with `is_valid = true` and no validation errors.
+- An NGINX-generated HTTP request was observed in the Spark analyzer output during a separate live test.
