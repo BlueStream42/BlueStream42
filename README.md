@@ -180,7 +180,49 @@ org.apache.spark:spark-sql-kafka-0-10_2.13:4.1.1
 
 The connector must be configured when Spark starts. Installing PySpark alone does not include it.
 
-The continuous Spark consumer is not implemented yet. The next step is to configure the connector, read `log_topic`, and print the records before adding JSON parsing and analysis.
+The continuous Spark consumer reads `log_topic`, parses JSON and prints records
+with validation results. Rebuild the analyzer after changing its source.
+
+### JSON validation (issue #14)
+
+The contract follows `LogEvent` and `nginx.conf`. All eight fields must be present
+and non-null. Original field names and the raw `message` are retained:
+
+| Field | Type and rule |
+| --- | --- |
+| `time` | ISO-8601 string with timezone, e.g. `2026-10-26T03:44:05+00:00`; `Z` and optional 1–6 fractional digits are accepted |
+| `remote_addr` | Nonblank string, not `-` |
+| `remote_user` | String; empty or `-` is allowed |
+| `request` | Nonblank string, not `-` |
+| `status` | JSON integer, HTTP status 100–599 |
+| `body_bytes_sent` | Nonnegative 64-bit JSON integer, measured in bytes |
+| `http_user_agent` | String; empty or `-` is allowed |
+| `http_x_forwarded_for` | String; empty or `-` is allowed |
+
+`event_time` is a parsed Spark timestamp displayed in UTC. Invalid dates and
+timestamps without a timezone are rejected. There is currently no response-time
+field or duration unit in this contract. Unknown extra fields are ignored.
+
+Handling rule: retain every record in the console output, including invalid
+records. `is_valid` is true only when `validation_errors` is empty. Malformed JSON
+or parser type failures are captured in `_corrupt_record`; missing/null fields,
+bad timestamps and invalid numeric ranges get explicit error reasons. Bad input
+does not stop parsing. This console output is diagnostic, not a durable quarantine.
+Future metrics must filter on `is_valid = true`; they must not count rejected rows.
+
+Run isolated validation tests (requires Java and PySpark, but no Kafka):
+
+```powershell
+poetry run python -m unittest tests.test_analyzer_validation -v
+```
+
+The existing `test` Docker target does not include Java. To test using the analyzer
+image's Java runtime and current local source without rebuilding or modifying the
+running pipeline:
+
+```powershell
+docker compose run --rm -T --no-deps -v "${PWD}/src:/app/src:ro" -v "${PWD}/tests:/app/tests:ro" analyzer /venv/bin/python -m unittest tests.test_analyzer_validation -v
+```
 
 ## Current verification
 
