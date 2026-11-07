@@ -5,7 +5,11 @@ import unittest
 
 from pyspark.sql import SparkSession
 
-from bluestream42.analyzer import validate_messages
+from bluestream42.analyzer import (
+    calculate_404_metrics,
+    calculate_traffic_metrics,
+    validate_messages,
+)
 
 
 class AnalyzerValidationTests(unittest.TestCase):
@@ -87,6 +91,138 @@ class AnalyzerValidationTests(unittest.TestCase):
         utc = {row.message: row.utc_time for row in normalized}
         self.assertEqual(utc[cases["valid"][0]], utc[cases["offset"][0]])
 
+    def test_traffic_metrics(self):
+        base = {
+            "time":"2026-10-26T12:00:59+00:00",
+            "remote_addr": "127.0.0.1",
+            "remote_user": "-",
+            "request": "GET /metrics-check HTTP/1.1",
+            "status": 200,
+            "body_bytes_sent": 100,
+            "http_user_agent": "",
+            "http_x_forwarded_for": "",
+        }
+        events = [base.copy() for _ in range(45)]
+        events += [
+            base | {"status": status}
+            for status in (500, 501, 502, 503, 599)
+        ]
+
+        # Invalid record: excluded from counts
+        events.append(base | {"status": 500, "body_bytes_sent": -1})
+
+        # Exact boundary: belongs to the next minute
+        events.append(base | {
+            "time": "2026-10-26T12:01:00+00:00",
+            "status": 404,
+        })
+
+        source = self.spark.createDataFrame(
+            [(json.dumps(event),) for event in events],
+            ["message"],
+        )
+
+        result = (
+            calculate_traffic_metrics(validate_messages(source))
+            .selectExpr(
+                "CAST(window.start AS STRING) AS window_start",
+                "request_count",
+                "server_error_count",
+                "server_error_rate",
+            )
+            .orderBy("window_start")
+            .collect()
+        )
+
+        self.assertEqual(len(result), 2)
+        first, second = result
+
+        self.assertEqual(first.window_start, "2026-10-26 12:00:00")
+        self.assertEqual(first.request_count, 50)
+        self.assertEqual(first.server_error_count, 5)
+        self.assertAlmostEqual(first.server_error_rate, 0.10)
+
+        self.assertEqual(second.window_start, "2026-10-26 12:01:00")
+        self.assertEqual(second.request_count, 1)
+        self.assertEqual(second.server_error_count, 0)
+        self.assertEqual(second.server_error_rate, 0.0)
+
+    def test_404_metrics(self):
+        base = {
+            "time": "2026-10-26T12:00:30+00:00",
+            "remote_addr": "192.168.1.10",
+            "remote_user": "-",
+            "request": "GET /missing HTTP/1.1",
+            "status": 404,
+            "body_bytes_sent": 0,
+            "http_user_agent": "",
+            "http_x_forwarded_for": "",
+        }
+
+        events = (
+            [base.copy() for _ in range(10)]
+            + [base | {"remote_addr": "192.168.1.20"} for _ in range(3)]
+            + [base | {"status": 200}]
+            + [base | {"body_bytes_sent": -1}]
+            + [base | {"time": "2026-10-26T12:01:00+00:00"}]
+        )
+
+        source = self.spark.createDataFrame(
+            [(json.dumps(event),) for event in events],
+            ["message"],
+        )
+
+        result = (
+            calculate_404_metrics(validate_messages(source))
+            .selectExpr(
+                "CAST(window.start AS STRING) AS window_start",
+                "remote_addr",
+                "not_found_count",
+            )
+            .collect()
+        )
+
+        actual = {
+            (row.window_start, row.remote_addr): row.not_found_count
+            for row in result
+        }
+
+        expected = {
+            ("2026-10-26 12:00:00", "192.168.1.10"): 10,
+            ("2026-10-26 12:00:00", "192.168.1.20"): 3,
+            ("2026-10-26 12:01:00", "192.168.1.10"): 1,
+        }
+
+        self.assertEqual(actual, expected)
+
+        events = [base.copy() for _ in range(45)]
+        events += [
+            base | {"status": status}
+            for status in (500, 501, 502, 503, 599)
+        ]
+
+        #Invalid record: excluded from both counts
+        events.append(base | {"status": 500, "body_bytes_sent": -1})
+
+        #this belongs to the next minute
+        events.append(base | {
+            "time": "2026-10-26T12:01:00+00:00",
+            "status": 404,
+        })
+
+        source = self.spark.createDataFrame(
+            [(json.dumps(event),) for event in events],
+            ["message"],
+        )
+        result = (
+            calculate_traffic_metrics(validate_messages(source))
+            .selectExpr(
+                "CAST(window.start AS STRING) AS window_start",
+                "request_count",
+                "server_error_count",
+                "server_error_rate",
+            )
+        )
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
