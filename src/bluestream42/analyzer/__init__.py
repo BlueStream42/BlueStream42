@@ -21,6 +21,46 @@ LOG_SCHEMA = StructType([
     StructField("_corrupt_record", StringType(), True)
 ])
 
+def calculate_traffic_metrics(
+    records: DataFrame,
+    window_duration: str = "1 minute",
+    watermark_delay: str = "2 minutes",
+) -> DataFrame:
+    valid_records = (
+            records.filter(F.col("is_valid")).withWatermark("event_time", watermark_delay))
+
+    return(
+        valid_records.groupBy(
+            F.window("event_time", window_duration)).agg(
+                F.count("*").alias("request_count"),
+                F.sum(
+                    F.when(
+                        F.col("status").between(500, 599), 1).otherwise(0)
+                    ).alias("server_error_count"),
+            ).withColumn(
+                "server_error_rate",
+                F.col("server_error_count")/F.col("request_count"),
+        )
+    )
+
+def calculate_404_metrics(
+    records: DataFrame,
+    window_duration: str = "1 minute",
+    watermark_delay: str = "2 minutes",
+    ) -> DataFrame:
+    valid_404_records = (
+        records.filter(
+            F.col("is_valid") & (F.col("status") == 404)
+        )
+        .withWatermark("event_time", watermark_delay)
+    )
+
+    return valid_404_records.groupBy(
+        F.window("event_time", window_duration),
+        F.col("remote_addr"),
+    ).agg(
+        F.count("*").alias("not_found_count")
+    )
 
 def validate_messages(messages: DataFrame) -> DataFrame:
     """Parse a string `message` column, retaining invalid rows for inspection."""
@@ -93,15 +133,54 @@ def analyzer(bootstrap_server: str):
 
         structured_messages = validate_messages(text_messages)
 
-        query = (
+        traffic_metrics = (
+            calculate_traffic_metrics(structured_messages)
+            .withColumn("high_traffic", F.col("request_count") > 100)
+            .withColumn(
+                "server_error_alert",
+                (F.col("server_error_count") >= 5)
+                & (F.col("server_error_rate") >= 0.10),
+            )
+            .withColumn("metric", F.lit("traffic"))
+        )
+
+        not_found_metrics = (
+            calculate_404_metrics(structured_messages)
+            .withColumn(
+                "repeated_404_alert",
+                F.col("not_found_count") >= 10,
+            )
+            .withColumn("metric", F.lit("404_by_client"))
+        )
+
+        # Keep parsed records visible for pipeline verification.
+        (
             structured_messages.writeStream
+            .queryName("validated_records")
             .format("console")
             .outputMode("append")
             .option("truncate", "false")
             .start()
         )
 
-        query.awaitTermination()
+        # Show changing counts before each window is finalized.
+        for name, metrics in (
+            ("traffic_metrics", traffic_metrics),
+            ("not_found_metrics", not_found_metrics),
+        ):
+            (
+                metrics.writeStream
+                .queryName(name)
+                .format("console")
+                .outputMode("update")
+                .option("truncate", "false")
+                .trigger(processingTime="5 seconds")
+                .start()
+            )
+
+        spark.streams.awaitAnyTermination()
 
     finally:
+        for active_query in spark.streams.active:
+            active_query.stop()
         spark.stop()
