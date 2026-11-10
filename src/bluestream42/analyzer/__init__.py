@@ -101,6 +101,23 @@ def validate_messages(messages: DataFrame) -> DataFrame:
         "validation_errors", F.filter(F.array(*errors), lambda error: error.isNotNull()),
     ).withColumn("is_valid", F.size("validation_errors") == 0)
 
+def prepare_metric_messages(metrics: DataFrame) -> DataFrame:
+    """Create a stable Kafka key and a JSON value for each metric update."""
+    key_fields = [
+        F.col("metric"),
+        F.col("window.start").alias("window_start"),
+        F.col("window.end").alias("window_end"),
+    ]
+
+    if "remote_addr" in metrics.columns:
+        key_fields.append(F.col("remote_addr"))
+
+    return metrics.select(
+        F.to_json(F.struct(*key_fields)).alias("key"),
+        F.to_json(
+            F.struct(*[F.col(name) for name in metrics.columns])
+        ).alias("value"),
+    )
 
 @click.command()
 @click.option("--bootstrap-server", envvar="BOOTSTRAP_SERVER", default="localhost:9092")
@@ -162,18 +179,19 @@ def analyzer(bootstrap_server: str):
             .option("truncate", "false")
             .start()
         )
-
-        # Show changing counts before each window is finalized.
+        # Publish metric updates for Kafka UI.
         for name, metrics in (
             ("traffic_metrics", traffic_metrics),
             ("not_found_metrics", not_found_metrics),
         ):
             (
-                metrics.writeStream
+                prepare_metric_messages(metrics).writeStream
                 .queryName(name)
-                .format("console")
+                .format("kafka")
+                .option("kafka.bootstrap.servers", bootstrap_server)
+                .option("topic", name)
+                .option("checkpointLocation", f"/checkpoints/{name}")
                 .outputMode("update")
-                .option("truncate", "false")
                 .trigger(processingTime="5 seconds")
                 .start()
             )
